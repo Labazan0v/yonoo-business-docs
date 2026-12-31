@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Fieldmap · Анализ JSON</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#17283e;font:15px system-ui}main,header{width:min(1150px,93%);margin:auto}header,.bar,nav{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap}header{padding:22px 0;border-bottom:1px solid #d6dfe5}strong{font-size:22px;letter-spacing:-1px}i{font:700 21px monospace;color:#008379}small{color:#136c61}h1{font-size:clamp(26px,4vw,39px);letter-spacing:-1.3px;margin:30px 0 6px}p{color:#53677b;margin:0 0 22px}section{display:grid;grid-template-columns:1fr 1fr;gap:16px}label{display:block;padding:15px 17px;background:#203349;color:#dce9f8;border-radius:13px;font-weight:600;min-width:0}textarea{display:block;width:100%;height:225px;resize:vertical;background:#142538;border:0;color:#a0ebd8;border-radius:7px;margin-top:12px;padding:14px;font:14px/1.55 monospace;white-space:pre}button{cursor:pointer;background:white;color:#284159;border:1px solid #d4dee6;border-radius:8px;padding:10px 14px;font:600 14px system-ui}button:hover{border-color:#008379}button.active{background:#08786e;color:white;border-color:#08786e}.bar{margin:20px 0 12px}article{background:white;border:1px solid #dbe3e9;border-radius:12px;overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:13px 17px;border-bottom:1px solid #edf0f4}td:first-child,pre{font:14px/1.55 monospace;white-space:pre}th{background:#e6eef2;font-size:13px}pre{margin:15px}em{font-style:normal;border-radius:6px;padding:4px 8px;background:#fff0d4;color:#865110;white-space:nowrap}.plus{background:#d8f7ee;color:#076859}.minus{background:#ffe6e7;color:#a32e48}#status{margin:12px 0;font-size:14px}footer{padding:20px 0 35px;color:#54657a;font-size:13px} @media(max-width:680px){section{grid-template-columns:1fr}textarea{height:155px}button{padding:9px}}
+</style>
+<header><strong><i>{↗}</i> Fieldmap</strong><small>● Локально в браузере</small><nav><button id="demo">Пример</button><button id="clear">Очистить</button></nav></header>
+<main><h1>Как изменился ответ API?</h1><p>Вставьте два примера JSON для сравнения или один для описания полей.</p>
+<section><label>01　До<textarea spellcheck="false" autocomplete="off" id="before"></textarea></label><label>02　После<textarea spellcheck="false" autocomplete="off" id="after"></textarea></label></section>
+<div class="bar"><nav id="tabs"><button>Изменения</button><button>Поля</button><button>Markdown</button><button>JSON Schema</button></nav><nav><button id="copy">Копировать</button><button id="save">Скачать ↓</button></nav></div>
+<div id="status" role="status"></div><article id="output"></article>
+<footer>Сравниваются пути и типы, значения игнорируются. [] объединяет элементы массива. Наличие поля в примере не гарантирует обязательность по контракту.</footer></main>
+<script id="engine">
+function inspect(value){
+ const paths=new Map()
+ function walk(v,path,level){
+  if(level>80||paths.size>10000)throw Error('Слишком сложная структура')
+  const type=v===null?'null':Array.isArray(v)?'array':typeof v
+  if(!paths.has(path))paths.set(path,new Set())
+  paths.get(path).add(type)
+  if(type==='array')for(const item of v)walk(item,path+'[]',level+1)
+  if(type==='object')for(const [key,item] of Object.entries(v)){
+   const suffix=/^[a-zA-Z_$][\w$]*$/.test(key)?'.'+key:'['+JSON.stringify(key)+']'
+   walk(item,path+suffix,level+1)
+  }
+ }
+ walk(value,'$',0)
+ return new Map([...paths].map(([p,s])=>[p,[...s].sort().join(', ')]))
+}
+function changes(a,b){
+ return [...new Set([...a.keys(),...b.keys()])].filter(k=>a.get(k)!==b.get(k)).map(k=>[k,a.get(k)||'—',b.get(k)||'—',!a.has(k)?'Добавлено':!b.has(k)?'Удалено':'Тип изменён'])
+}
+function schema(values){
+ const groups=new Map()
+ for(const v of values){
+  const t=v===null?'null':Array.isArray(v)?'array':typeof v
+  if(!groups.has(t))groups.set(t,[])
+  groups.get(t).push(v)
+ }
+ const variants=Array.from(groups,([type,items])=>{
+  if(type==='array')return {type,items:schema(items.flat())}
+  if(type!=='object')return {type}
+  const fields=new Map()
+  for(const obj of items)for(const [k,v] of Object.entries(obj)){
+   if(!fields.has(k))fields.set(k,[])
+   fields.get(k).push(v)
+  }
+  return {type,properties:Object.fromEntries(Array.from(fields,([k,list])=>[k,schema(list)]))}
+ })
+ return variants.length>1?{anyOf:variants}:variants[0]||{}
+}
+function markdown(rows){
+ return rows.map(row=>'| '+row.map(v=>v.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replace(/[\\|`*_~\[\]]/g,'\\$&')).join(' | ')+' |').join('\n')
+}
+</script>
+<script>
+const $=id=>document.getElementById(id), left=$('before'),right=$('after'),out=$('output'),tabs=[...$('tabs').children]
+let mode=0,result='',ext=''
+function render(){
+ out.replaceChildren();result='';$('copy').disabled=$('save').disabled=true
+ const both=left.value.trim()&&right.value.trim()
+ if(!both&&mode===0)mode=1
+ tabs[0].disabled=!both
+ tabs.forEach((b,i)=>{b.className=mode===i?'active':'';b.setAttribute('aria-pressed',mode===i)})
+ try{
+ const data=[left,right].map((el,i)=>{
+  if(!el.value.trim())return
+  if(el.value.length>1000000)throw Error('Лимит — 1 млн символов на пример')
+  try{return JSON.parse(el.value)}catch(e){throw Error((i?'После':'До')+' — некорректный JSON. '+e.message)}
+ })
+ const v=data[1]===undefined?data[0]:data[1]
+ if(v===undefined)throw Error('Вставьте JSON или откройте пример.')
+ const fields=inspect(v)
+ const rows=mode===0?changes(inspect(data[0]),fields):[...fields]
+ const head=mode===0?['Путь','До','После','Статус']:['Путь','Типы в примере']
+ $('status').textContent=mode===0?'Изменений в структуре — '+rows.length:'Источник — «'+(data[1]===undefined?'До':'После')+'» · Путей — '+fields.size
+ ext=mode===3?'json':'md'
+ result=mode===3?JSON.stringify({$schema:'https://json-schema.org/draft/2020-12/schema',...schema([v])},null,2):markdown([head,head.map(()=>'---'),...rows])
+ if(mode>=2){const pre=document.createElement('pre');pre.textContent=result;out.append(pre)}
+ else{
+ const table=document.createElement('table')
+ for(const [i,row] of [head,...rows].entries()){
+ const tr=table.insertRow()
+ row.forEach((val,j)=>{const cell=document.createElement(i?'td':'th');tr.append(cell)
+ if(i&&j===3){const tag=document.createElement('em');tag.className=val==='Добавлено'?'plus':val==='Удалено'?'minus':'';tag.textContent=val;cell.append(tag)}
+ else cell.textContent=val})
+ }
+ out.append(table)
+ }
+ $('copy').disabled=$('save').disabled=false
+ }catch(e){$('status').textContent=e.message}
+}
+tabs.forEach((b,i)=>b.onclick=()=>{mode=i;render()})
+left.oninput=right.oninput=render
+$('clear').onclick=()=>{left.value=right.value='';render();left.focus()}
+$('demo').onclick=()=>{
+ left.value=JSON.stringify({orderId:42,items:[{sku:'A12',quantity:'2',price:650}]},null,2)
+ right.value=JSON.stringify({orderId:42,items:[{sku:'A12',quantity:2,unitPrice:650}],currency:'RUB'},null,2)
+ mode=0;render()
+}
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(result);$('status').textContent='Скопировано'}catch{$('status').textContent='Браузер запретил копирование. Используйте «Скачать».'}}
+$('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([result],{type:'text/plain;charset=utf-8'}));a.download=['diff','fields','fields','schema'][mode]+'.'+ext;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
+$('demo').click()
+</script></html>
